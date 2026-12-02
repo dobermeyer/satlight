@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Satlight</title>
+<meta name="theme-color" content="#14321f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Satlight">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+
+<!-- Map screen -->
+<div id="scr-map" class="screen">
+  <div id="map"></div>
+  <header class="topbar">
+    <span class="brand">Satlight</span>
+    <button id="btn-list" class="chip">Propiedades <b id="n-props">0</b></button>
+  </header>
+  <div class="fabs" id="fabs">
+    <button id="btn-loc" class="fab" aria-label="Mi ubicación"><svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="4" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg></button>
+    <button id="btn-draw" class="fab wide">Dibujar propiedad</button>
+  </div>
+  <div id="drawbar" class="drawbar" hidden>
+    <div class="drawinfo"><span id="draw-hint">Toca el mapa en cada esquina</span><b id="draw-ha"></b></div>
+    <div class="row">
+      <button id="draw-undo" class="btn">Deshacer</button>
+      <button id="draw-cancel" class="btn">Cancelar</button>
+      <button id="draw-done" class="btn primary" disabled>Listo</button>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+</div>
+
+<!-- Property list -->
+<div id="sheet-list" class="sheet" hidden>
+  <div class="sheet-head"><h2>Propiedades</h2><button class="x" data-close>Cerrar</button></div>
+  <div id="plist" class="plist"></div>
+  <div class="row pad">
+    <button id="btn-export" class="btn">Exportar respaldo</button>
+    <label class="btn">Importar<input id="in-import" type="file" accept=".geojson,.json,application/json,application/geo+json" hidden></label>
+  </div>
+  <p class="small mute pad">Las propiedades se guardan solo en este teléfono. Exporta un respaldo de vez en cuando.</p>
+</div>
+
+<!-- Property form -->
+<div id="sheet-form" class="sheet" hidden>
+  <div class="sheet-head"><h2 id="form-title">Nueva propiedad</h2><button class="x" data-close>Cerrar</button></div>
+  <form id="pform" class="pad" autocomplete="off">
+    <label>Nombre<input id="f-name" required maxlength="80"></label>
+    <div class="two">
+      <label>Cultivo<input id="f-crop" maxlength="60"></label>
+      <label>Variedad<input id="f-variety" maxlength="60"></label>
+    </div>
+    <label>Contacto<input id="f-contact" maxlength="80"></label>
+    <label>Fuente de riego<input id="f-water" maxlength="80"></label>
+    <label>Notas<textarea id="f-notes" rows="3" maxlength="600"></textarea></label>
+    <div class="two">
+      <label>Ventana de vigor, desde<select id="f-w0"></select></label>
+      <label>hasta<select id="f-w1"></select></label>
+    </div>
+    <p class="small mute">La ventana de vigor son los meses en que se comparan las zonas. Diciembre a marzo sirve para viñas en espaldera; para otros cultivos conviene ajustarla.</p>
+    <div class="row">
+      <button type="button" id="f-delete" class="btn danger" hidden>Eliminar</button>
+      <button type="submit" class="btn primary grow">Guardar</button>
+    </div>
+  </form>
+</div>
+
+<!-- Property screen -->
+<div id="scr-prop" class="screen scroll" hidden>
+  <header class="phead">
+    <button id="p-back" class="chip">Mapa</button>
+    <div class="grow">
+      <h1 id="p-name"></h1>
+      <div id="p-sub" class="small"></div>
+    </div>
+    <button id="p-edit" class="chip">Editar</button>
+  </header>
+
+  <div class="statusbar">
+    <div class="seg" id="p-years">
+      <button data-y="3">3 años</button><button data-y="5">5 años</button><button data-y="11">Todo</button>
+    </div>
+    <div id="p-status" class="small"></div>
+    <div class="bar"><i id="p-bar"></i></div>
+  </div>
+
+  <section>
+    <div class="sec-head"><h2>Vigor</h2>
+      <div class="seg" id="z-layer"><button data-l="zones" aria-pressed="true">Zonas</button><button data-l="detail">Detalle</button><button data-l="none">Foto</button></div>
+    </div>
+    <div id="zmap"></div>
+    <div id="z-read" class="readout">Toca el mapa para ver el valor de un punto.</div>
+    <div id="z-body"></div>
+  </section>
+
+  <section>
+    <div class="sec-head"><h2>Temporada</h2>
+      <div class="seg" id="s-idx"><button data-i="ndvi" aria-pressed="true">Vigor</button><button data-i="ndmi">Agua en follaje</button><button data-i="ndre">Clorofila</button></div>
+    </div>
+    <p class="small mute" id="s-desc"></p>
+    <svg id="ch-season" class="chart"></svg>
+    <div id="r-season" class="readout"></div>
+    <div id="lg-season" class="legend"></div>
+  </section>
+
+  <section>
+    <h2>Esta temporada frente a su historia</h2>
+    <p class="small mute">La franja es el rango entre el valor más bajo y el más alto de las temporadas anteriores en cada quincena; la línea fina es su mediana.</p>
+    <svg id="ch-hist" class="chart"></svg>
+    <div id="r-hist" class="readout"></div>
+  </section>
+
+  <section>
+    <h2>Temporadas</h2>
+    <div class="tscroll"><table id="t-score"></table></div>
+    <p class="small mute">Uniformidad: diferencia típica de vigor entre puntos del campo dentro de la ventana de vigor. Más bajo es más parejo.</p>
+  </section>
+
+  <section>
+    <h2>Fotos por año</h2>
+    <div id="photos" class="photos"></div>
+  </section>
+
+  <section>
+    <h2>Humedad</h2>
+    <p class="small mute">Índice semanal de humedad de superficie medido por radar (línea), de 0 a 100 dentro del rango propio del campo, con la lluvia de cada semana (barras). El follaje también sube la señal, así que el índice mezcla suelo y planta.</p>
+    <svg id="ch-moist" class="chart"></svg>
+    <div id="r-moist" class="readout"></div>
+  </section>
+
+  <section>
+    <h2>Clima</h2>
+    <div class="tscroll"><table id="t-clima"></table></div>
+    <p class="small mute">Datos modelados para la ubicación, no de una estación en el campo. Balance = lluvia menos evapotranspiración de referencia. Grados-día con base 10 °C.</p>
+  </section>
+
+  <div class="pad row">
+    <button id="p-share" class="btn primary grow">Compartir resumen</button>
+  </div>
+  <footer class="small mute pad">Contiene datos modificados de Copernicus Sentinel (2016-2026). Clima: Open-Meteo.</footer>
+</div>
+
+<!-- Share preview -->
+<div id="sheet-share" class="sheet" hidden>
+  <div class="sheet-head"><h2>Resumen</h2><button class="x" data-close>Cerrar</button></div>
+  <div class="pad">
+    <img id="share-img" alt="Resumen de la propiedad">
+    <textarea id="share-text" rows="5"></textarea>
+    <div class="row">
+      <button id="share-go" class="btn primary grow">Enviar</button>
+      <a id="share-wa" class="btn" target="_blank" rel="noopener">Solo texto por WhatsApp</a>
+    </div>
+    <p id="share-note" class="small mute"></p>
+  </div>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
