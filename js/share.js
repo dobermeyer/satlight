@@ -24,6 +24,8 @@ function summaryText(s, rel) {
   const p = s.prop, z = s.zones, L = [`${p.name} (${nf(s.ha, 1)} ha${p.crop ? ', ' + p.crop : ''})`];
   if (z?.zs) L.push(`Zonas de vigor: alta ${nf(z.zs[2].ha, 1)} ha, media ${nf(z.zs[1].ha, 1)} ha, baja ${nf(z.zs[0].ha, 1)} ha.`);
   if (rel.last) L.push(`Vigor (NDVI) al ${A.fdate(rel.last.t)}: ${nf(rel.last.ndvi, 2)}${rel.txt ? ', ' + rel.txt : ''}.`);
+  const top = s.ready ? (s.an?.list || []).filter(f => f.lvl !== 'info').slice(0, 3) : [];
+  if (top.length) L.push('', ...top.map(f => `• ${f.t}. ${f.d}`));
   return L.join('\n');
 }
 
@@ -66,7 +68,7 @@ async function card(s, rel) {
       x.font = FONT(32, 600); x.textAlign = 'right'; x.fillText(nf(z.zs[kz - 1].ha, 1) + ' ha', W - 60, ry - 3); x.textAlign = 'left';
     }
     ry += 46; x.fillStyle = MUTE; x.font = FONT(23);
-    x.fillText(`${A.MES[p.w0]} a ${A.MES[p.w1]}, ${z.yrs.map(y => A.seasonLabel(y, s.s0)).reverse().join(' y ')}`, rx, ry);
+    x.fillText(z.labs ? `En el máximo de ${[...z.labs].reverse().join(' y ')}` : `${A.MES[p.w0]} a ${A.MES[p.w1]}, ${z.yrs.map(y => A.seasonLabel(y, s.s0)).reverse().join(' y ')}`, rx, ry);
   } else { ry += 56; x.fillStyle = MUTE; x.font = FONT(26); x.fillText('Sin zonas todavía', rx, ry); }
   if (rel.last) {
     ry += 84; x.fillStyle = INK; x.font = FONT(36, 700); x.fillText('Vigor actual', rx, ry);

@@ -38,7 +38,7 @@ export const newId = () => Date.now().toString(36) + Math.random().toString(36).
 // Ask the browser not to evict our data (granted silently for home-screen apps).
 export function askPersist() { try { navigator.storage?.persist?.(); } catch {} }
 
-const FIELDS = ['name', 'crop', 'variety', 'contact', 'water', 'notes', 'w0', 'w1', 'years', 'created'];
+const FIELDS = ['name', 'crop', 'variety', 'type', 'contact', 'water', 'notes', 'w0', 'w1', 'years', 'created'];
 
 export function toGeoJSON(props) {
   return {

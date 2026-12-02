@@ -2,13 +2,14 @@
 import * as F from './fetch.js';
 import * as A from './analysis.js';
 import * as C from './charts.js';
+import * as D from './deep.js';
 import { getData, putData, saveProp } from './store.js';
 import { baseLayer, latlngs, ZCOL, ZNAME } from './map.js';
 import { openShare } from './share.js';
 
 const $ = s => document.querySelector(s);
 const { DAY, nf } = A;
-const KINDS = ['s2', 's1', 'wx', 'zones', 'photos'];
+const KINDS = ['s2', 's1', 'wx', 'zones', 'photos', 'comps'];
 let st = null, zmap = null, zshape = null, zimg = null, drawT = 0;
 
 /* ---------- open / close ---------- */
@@ -17,13 +18,14 @@ export async function openProp(prop) {
   const bb = A.bboxOf(prop.ring), [lon, lat] = A.center(bb), s0 = lat < 0 ? 6 : 0;
   const s = st = {
     prop, bb, lon, lat, s0, cur: A.seasonOf(Date.now(), s0), ha: A.areaHa(prop.ring),
-    ac: new AbortController(), s2: {}, s1: {}, wx: null, zones: null, photos: {},
+    ac: new AbortController(), s2: {}, s1: {}, wx: null, zones: null, photos: {}, comps: null, px: null, ready: false,
     idx: 'ndvi', layer: 'zones', done: 0, total: 0, rdone: 0, rtotal: 0, phase: '', series: [],
   };
   header(); $('#scr-prop').scrollTop = 0;
   const got = await Promise.all(KINDS.map(k => getData(prop.id, k).catch(() => null)));
   if (st !== s) return;
   KINDS.forEach((k, i) => { if (got[i]) s[k] = got[i]; });
+  s.ready = Object.values(s.s2).some(r => r.ndvi != null);     // something saved from an earlier visit
   setupMap(); render();
   load(s);
 }
@@ -39,6 +41,7 @@ function header() {
   $('#p-name').textContent = p.name;
   $('#p-sub').textContent = [nf(st.ha, 1) + ' ha', p.crop, p.variety].filter(Boolean).join(' · ');
   document.querySelectorAll('#p-years button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.y === (p.years || 3))));
+  document.querySelectorAll('#p-type button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.t === D.typeOf(p))));
 }
 function status(txt) {
   if (!st) return;
@@ -95,6 +98,8 @@ async function load(s) {
   await doZones(s, q, signal); if (!live()) return;
   await doPhotos(s, q, signal, s.cur - 2); if (!live()) return;
   await run(p2, oneS2, 'done'); if (!live()) return; await save('s2');
+  s.ready = true; render();
+  await doComps(s, q, signal); if (!live()) return;
   await doPhotos(s, q, signal, -Infinity); if (!live()) return;
 
   // radar
@@ -114,17 +119,72 @@ async function load(s) {
 // Up to n items spread evenly through a list.
 const thin = (a, n) => a.length <= n ? a : Array.from({ length: n }, (_, i) => a[Math.round(i * (a.length - 1) / (n - 1))]);
 
+// Scenes that count for per-pixel work: the clear, undoubted dates of the series.
+function okScenes(s) {
+  const good = new Set(A.buildSeries(s.s2).filter(p => !p.flag).map(p => p.d));
+  return Object.entries(s.s2).filter(([, r]) => r.ndvi != null && r.ndvi <= 1 && good.has(r.d)).map(([id, r]) => ({ id, ...r, t: A.T(r.d) }));
+}
+// Annual crops: each crop with its clear scenes close to the peak, oldest first.
+function cycleGroups(s) {
+  const recs = okScenes(s);
+  return D.cropCycles(A.buildSeries(s.s2), s.s0).cycles.filter(c => c.main).map(c => {
+    const d = new Date(c.tp);
+    return { yr: c.yr, lab: `${A.MES[d.getUTCMonth()]} ${d.getUTCFullYear()}`,
+      scenes: recs.filter(r => r.t >= (c.t0 ?? -Infinity) && r.t <= (c.t1 ?? Infinity) && r.ndvi >= .9 * c.peak).sort((x, y) => Math.abs(x.t - c.tp) - Math.abs(y.t - c.tp)) };
+  }).filter(g => g.scenes.length);
+}
+// Permanent crops: each complete season with its clear scenes inside the vigour window, oldest first.
+function seasonGroups(s) {
+  const { w0, w1 } = s.prop, full = new Set(D.seasonStats(A.buildSeries(s.s2), s.s0, w0, w1).filter(r => r.full).map(r => r.yr)), by = new Map();
+  for (const r of okScenes(s)) { if (!A.inWindow(r.t, w0, w1)) continue; const yr = A.seasonOf(r.t, s.s0); if (full.has(yr)) (by.get(yr) || by.set(yr, []).get(yr)).push(r); }
+  return [...by].sort((a, b) => a[0] - b[0]).map(([yr, a]) => { a.sort((x, y) => x.t - y.t); const z = a.filter(r => !r.bad); return { yr, lab: A.seasonLabel(yr, s.s0), scenes: thin(z.length >= 3 ? z : a, 4) }; });
+}
+function geo(s) {
+  const [kx, ky] = A.mPerDeg(s.lat), wm = (s.bb[2] - s.bb[0]) * kx, hm = (s.bb[3] - s.bb[1]) * ky;
+  const W = Math.max(4, Math.min(240, Math.round(wm / 10))), H = Math.max(4, Math.min(240, Math.round(hm / 10)));
+  return { W, H, pxHa: (wm / W) * (hm / H) / 1e4 };
+}
+
+// One mean-NDVI grid per season (or per crop), kept for the change map and the canopy-age reading.
+async function doComps(s, q, signal) {
+  const type = D.typeOf(s.prop), { W, H, pxHa } = geo(s), base = [type, s.prop.w0, s.prop.w1, W, H].join('|');
+  const want = (type === 'anual' ? cycleGroups(s).slice(-8).map(g => ({ ...g, scenes: g.scenes.slice(0, 2) })) : seasonGroups(s)).map(g => ({ ...g, sig: g.scenes.map(r => r.id).join(',') }));
+  const same = s.comps?.base === base, old = new Map(same ? s.comps.items.map(i => [i.sig, i]) : []);
+  if (same && want.length === s.comps.items.length && want.every((g, i) => s.comps.items[i].sig === g.sig)) return;
+  const { mask, n } = A.gridMask(s.prop.ring, s.bb, W, H);
+  if (n < 40) { s.comps = { base, type, tiny: 1, items: [] }; return; }
+  s.phase = 'Comparando temporadas'; status();
+  const items = await Promise.all(want.map(async g => {
+    if (old.has(g.sig)) return old.get(g.sig);
+    const grids = (await Promise.all(g.scenes.map(r => q.add(() => F.s2grid(r.id, r.pb, s.bb, W, H, signal)).catch(() => null)))).filter(Boolean);
+    return grids.length ? { sig: g.sig, yr: g.yr, lab: g.lab, g: A.meanGrid(grids, mask) } : null;
+  }));
+  if (st !== s || signal.aborted) return;
+  s.comps = { base, type, W, H, bb: s.bb, pxHa, mask, items: items.filter(Boolean) }; s.px = null;
+  putData(s.prop.id, 'comps', s.comps).catch(() => {});
+  s.phase = 'Cargando'; render();
+}
+
 async function doZones(s, q, signal) {
+  if (D.typeOf(s.prop) === 'anual') return doZonesAnnual(s, q, signal);
   const { w0, w1 } = s.prop, series = A.buildSeries(s.s2), flagged = new Set(series.filter(p => p.flag).map(p => p.d));
   const cand = Object.entries(s.s2).filter(([, r]) => r.ndvi != null && !flagged.has(r.d) && A.inWindow(A.T(r.d), w0, w1))
     .map(([id, r]) => ({ id, ...r, yr: A.seasonOf(A.T(r.d), s.s0) }));
   const yrs = [...new Set(cand.map(r => r.yr))].sort((a, b) => b - a).filter(yr => cand.filter(r => r.yr === yr).length >= 3).slice(0, 2);
   if (!yrs.length) { s.zones = { none: 1 }; return render(); }
   const pick = yr => { const a = cand.filter(r => r.yr === yr).sort((x, y) => x.d < y.d ? -1 : 1), z = a.filter(r => !r.bad); return thin(z.length >= 3 ? z : a, 10); };
-  const sel = yrs.map(pick);
+  return zonesFrom(s, q, signal, yrs.map(pick), yrs, null, [w0, w1]);
+}
+async function doZonesAnnual(s, q, signal) {
+  const g = cycleGroups(s).slice(-2).reverse();
+  if (!g.length) { s.zones = { none: 1, anual: 1 }; return render(); }
+  return zonesFrom(s, q, signal, g.map(x => x.scenes.slice(0, 6)), g.map(x => x.yr), g.map(x => x.lab), ['anual']);
+}
+// sel: scenes of the latest group and of the one before; labs: names of the groups when they are not seasons.
+async function zonesFrom(s, q, signal, sel, yrs, labs, key) {
   const [kx, ky] = A.mPerDeg(s.lat), wm = (s.bb[2] - s.bb[0]) * kx, hm = (s.bb[3] - s.bb[1]) * ky;
   const W = Math.max(4, Math.min(240, Math.round(wm / 10))), H = Math.max(4, Math.min(240, Math.round(hm / 10)));
-  const sig = [w0, w1, W, H, ...sel.flat().map(r => r.id)].join('|');
+  const sig = [...key, W, H, ...sel.flat().map(r => r.id)].join('|');
   if (s.zones?.sig === sig) return;
   const { mask, n } = A.gridMask(s.prop.ring, s.bb, W, H);
   if (n < 40) { s.zones = { tiny: 1, sig }; return render(); }
@@ -134,7 +194,7 @@ async function doZones(s, q, signal) {
   const gA = grids[0].filter(Boolean), gB = (grids[1] || []).filter(Boolean);
   if (!gA.length) return;
   const z = A.zones(gA, gB, mask, W, H, (wm / W) * (hm / H) / 1e4);
-  s.zones = { sig, W, H, bb: s.bb, yrs, nA: gA.length, nB: gB.length, ...z };
+  s.zones = { sig, W, H, bb: s.bb, yrs, labs, nA: gA.length, nB: gB.length, ...z };
   putData(s.prop.id, 'zones', s.zones).catch(() => {});
   s.phase = 'Cargando'; render();
 }
@@ -172,6 +232,8 @@ function render() {
   s.band = A.historyBand(s.series, s.idx, s.s0, s.cur);
   C.historyChart($('#ch-hist'), $('#r-hist'), s.series, s.band, s.idx, s.s0, s.cur);
 
+  s.an = analyse(s); renderDeep();
+
   const sc = A.scorecard(s.series, s.s0, w0, w1);
   $('#t-score').innerHTML = '<tr><th>Temporada</th><th>Imágenes</th><th>Vigor máx.</th><th>Fecha</th><th>Vigor en ventana</th><th>Uniformidad</th></tr>'
     + (sc.map(r => `<tr><td>${A.seasonLabel(r.yr, s.s0)}${r.yr === s.cur ? ' (en curso)' : ''}</td><td>${r.n}</td><td>${nf(r.peak, 2)}</td><td>${A.fdate(r.peakT).slice(0, -5)}</td><td>${nf(r.wmean, 2)}</td><td>${nf(r.wsd, 3)}</td></tr>`).join('')
@@ -196,6 +258,42 @@ function render() {
   renderZones();
 }
 
+/* ---------- findings ---------- */
+function analyse(s) {
+  const type = D.typeOf(s.prop), cm = s.comps, ok = cm && cm.type === type && cm.items?.length >= 2, { w0, w1 } = s.prop;
+  if (ok && s.px?.cm !== cm) {
+    const a = [cm.items, cm.mask, cm.W, cm.H, cm.pxHa];
+    if (type === 'anual') s.px = { cm, lp: D.lowPatches(...a) };
+    else { const co = D.cohorts(...a); s.px = { cm, co, ch: D.pixelChange(...a, co?.skip) }; }
+  }
+  const px = ok ? s.px : null;
+  if (type === 'anual') { const r = D.annualFindings({ series: s.series, s0: s.s0, cur: s.cur }); return { type, r, px, list: D.sortFindings([...r.findings, ...D.patchFindings(px?.lp)]) }; }
+  const r = D.perennialFindings({ series: s.series, s0: s.s0, w0, w1, wx: s.wx, cur: s.cur, type, bare: px?.co?.bare });
+  return { type, r, px, list: D.sortFindings([...r.findings, ...D.changeFindings(px?.ch, s.s0), ...D.cohortFindings(px?.co, s.s0)]) };
+}
+
+const LVL = { risk: 'Alerta', warn: 'Atención', good: 'Favorable', info: 'Dato' };
+function renderDeep() {
+  const s = st, a = s.an, box = $('#d-list'), extra = $('#d-extra'), lab = yr => A.seasonLabel(yr, s.s0);
+  $('#d-more').hidden = (s.prop.years || 3) >= 11;
+  if (!s.ready) { box.innerHTML = '<p class="empty">Los hallazgos aparecen al terminar la carga de imágenes.</p>'; extra.innerHTML = ''; $('#d-note').textContent = ''; return; }
+  box.innerHTML = a.list.map(f => `<div class="find ${f.lvl}"><span class="tag">${LVL[f.lvl]}</span><b>${f.t}</b><p>${f.d}</p>${f.k ? `<p class="chk">En terreno: ${f.k}</p>` : ''}</div>`).join('');
+  const d0 = s.series.length ? A.fdate(s.series[0].t) : '';
+  if (a.type === 'anual') {
+    const cy = [...a.r.cycles].reverse(), dt = (t, e) => t == null ? '–' : (e > 7 ? '~' : '') + A.fdate(t);
+    $('#d-note').textContent = `${cy.filter(c => c.main).length} cultivos reconocidos desde el ${d0}.` + (a.px ? '' : s.loading ? ' Mapa de manchas en cálculo.' : '');
+    extra.innerHTML = cy.length ? '<div class="tscroll"><table><tr><th>Temporada</th><th>Época</th><th>Desde</th><th>Máximo</th><th>Hasta</th><th>Días</th><th>NDVI máx.</th></tr>'
+      + cy.map(c => `<tr${c.main ? '' : ' class="mute"'}><td>${lab(c.yr)}</td><td>${c.main ? c.kind : 'cubierta o maleza'}</td><td>${dt(c.t0, c.e0)}</td><td>${A.fdate(c.tp)}</td><td>${c.open ? 'en curso' : dt(c.t1, c.e1)}</td><td>${c.days}</td><td>${nf(c.peak, 2)}</td></tr>`).join('')
+      + `</table></div><p class="small mute">Un ciclo es un período con NDVI sobre ${nf(a.r.thr, 2)}. Cuenta como cultivo si pasa de ${nf(a.r.mainT, 2)} y dura 45 días o más; el resto se anota como cubierta o maleza. Los umbrales salen del rango propio del campo (suelo ${nf(a.r.base, 2)}, máximo ${nf(a.r.top, 2)}). Las fechas con ~ tienen más de una semana de incertidumbre por nubes. Dos cultivos seguidos sin suelo descubierto entre medio se leen como uno.</p>` : '';
+  } else {
+    const F = a.r.seasons.filter(r => r.full).reverse(), rain = a.r.rain;
+    $('#d-note').textContent = `${F.length} ${F.length === 1 ? 'temporada completa' : 'temporadas completas'} desde el ${d0}.` + (a.px ? '' : s.loading ? ' Mapa de cambio en cálculo.' : '');
+    extra.innerHTML = F.length ? `<div class="tscroll"><table><tr><th>Temporada</th><th>Vigor ${A.MES[s.prop.w0]}–${A.MES[s.prop.w1]}</th><th>Agua en follaje</th><th>Lluvia 12 meses antes</th></tr>`
+      + F.map(r => `<tr><td>${lab(r.yr)}</td><td>${nf(r.v, 2)}</td><td>${nf(r.m, 2)}</td><td>${rain.has(r.yr) ? nf(rain.get(r.yr)) + ' mm' : '–'}</td></tr>`).join('')
+      + '</table></div><p class="small mute">Vigor y agua en follaje: NDVI y NDMI medios de la ventana de vigor. Lluvia: suma de los 12 meses que terminan al empezar la ventana, de datos modelados para la ubicación. Los hallazgos describen lo medido; las causas se confirman en terreno.</p>' : '';
+  }
+}
+
 /* ---------- vigour map ---------- */
 function setupMap() {
   if (!zmap) {
@@ -208,6 +306,20 @@ function setupMap() {
   zmap.invalidateSize();
   zmap.fitBounds(zshape.getBounds(), { padding: [14, 14], animate: false });
   $('#z-read').textContent = 'Toca el mapa para ver el valor de un punto.';
+}
+
+const CCOL = { 1: [192, 88, 58], 2: [46, 125, 70], 3: [27, 106, 166] };
+// Change layer: sectors that fell (1) or rose (2) against the rest, and those replanted within the record (3).
+function changeURL(cm, px) {
+  const c = document.createElement('canvas'); c.width = cm.W; c.height = cm.H;
+  const x = c.getContext('2d'), im = x.createImageData(cm.W, cm.H), mark = px.lp?.mark || px.ch?.mark, skip = px.co?.skip;
+  for (let i = 0; i < cm.mask.length; i++) {
+    if (!cm.mask[i]) continue;
+    const k = skip?.[i] ? 3 : mark?.[i] || 0;
+    im.data.set(k ? [...CCOL[k], 235] : [240, 240, 240, 70], i * 4);
+  }
+  x.putImageData(im, 0, 0);
+  return c.toDataURL();
 }
 
 function overlayURL(z, layer) {
@@ -230,28 +342,46 @@ function overlayURL(z, layer) {
 }
 
 function renderZones() {
-  const s = st, z = s.zones, body = $('#z-body'), lab = yr => A.seasonLabel(yr, s.s0);
-  const win = `${A.MES[s.prop.w0]} a ${A.MES[s.prop.w1]}`;
+  const s = st, z = s.zones, body = $('#z-body'), lab = (yr, i) => z?.labs?.[i] ?? A.seasonLabel(yr, s.s0);
+  const anual = D.typeOf(s.prop) === 'anual', win = `${A.MES[s.prop.w0]} a ${A.MES[s.prop.w1]}`;
   zimg?.remove(); zimg = null;
+  const px = s.an?.px, cm = px?.cm, bCh = $('#z-layer [data-l=change]');
+  bCh.hidden = !cm; bCh.textContent = anual ? 'Manchas' : 'Cambio';
+  if (s.layer === 'change' && !cm) { s.layer = 'zones'; document.querySelectorAll('#z-layer button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.l === 'zones'))); }
+  if (s.layer === 'change') {
+    zimg = L.imageOverlay(changeURL(cm, px), [[cm.bb[1], cm.bb[0]], [cm.bb[3], cm.bb[2]]], { className: 'pix', opacity: .85, interactive: false }).addTo(zmap);
+    const sw = (k, t) => `<span><i class="sw" style="background:rgb(${CCOL[k]})"></i>${t}</span>`, it = cm.items;
+    body.innerHTML = anual
+      ? `<div class="legend">${sw(1, 'Bajo el 85% de la mediana en ' + px.lp.need + ' o más de ' + px.lp.n + ' cultivos')}</div><p class="small mute">Cada cultivo se mira en su momento de máximo vigor: ${it.map(i => i.lab).join(', ')}.</p>`
+      : `<div class="legend">${sw(1, 'Perdió vigor frente al resto')}${sw(2, 'Ganó vigor')}${px.co?.groups.length ? sw(3, 'Follaje nuevo en el período') : ''}</div><p class="small mute">${px.ch ? `Compara ${px.ch.from.map(y => A.seasonLabel(y, s.s0)).join(' y ')} con ${px.ch.to.map(y => A.seasonLabel(y, s.s0)).join(' y ')}, ${win}. Cada temporada se centra en la mediana del campo, así que un año alto o bajo en todo el campo no cuenta como cambio. Se marcan diferencias de ${nf(D.CHANGE_T, 2)} de NDVI o más en manchas de al menos ${nf(Math.max(.15, px.ch.total * .01), 1)} ha.` : 'Hacen falta al menos dos temporadas completas.'}</p>`;
+    return;
+  }
   if (!z || z.none || z.tiny) {
-    body.innerHTML = `<p class="empty">${!z ? 'Las zonas aparecen cuando termina la carga de las dos últimas temporadas.' : z.tiny ? 'La propiedad es muy pequeña para separar zonas con pixeles de 10 m.' : `No hay al menos tres imágenes despejadas entre ${win} en ninguna temporada cargada.`}</p>`;
+    body.innerHTML = `<p class="empty">${!z ? 'Las zonas aparecen cuando termina la carga de las dos últimas temporadas.' : z.tiny ? 'La propiedad es muy pequeña para separar zonas con pixeles de 10 m.' : z.anual ? 'No se reconoce ningún cultivo en las temporadas cargadas.' : `No hay al menos tres imágenes despejadas entre ${win} en ninguna temporada cargada.`}</p>`;
     return;
   }
   if (s.layer !== 'none') zimg = L.imageOverlay(overlayURL(z, s.layer), [[z.bb[1], z.bb[0]], [z.bb[3], z.bb[2]]], { className: 'pix', opacity: .8, interactive: false }).addTo(zmap);
   const two = z.yrs.length > 1;
-  body.innerHTML = `<div class="tscroll"><table><tr><th>Zona</th><th>Superficie</th><th>NDVI ${lab(z.yrs[0])}</th>${two ? `<th>NDVI ${lab(z.yrs[1])}</th>` : ''}</tr>`
+  body.innerHTML = `<div class="tscroll"><table><tr><th>Zona</th><th>Superficie</th><th>NDVI ${lab(z.yrs[0], 0)}</th>${two ? `<th>NDVI ${lab(z.yrs[1], 1)}</th>` : ''}</tr>`
     + [3, 2, 1].map(k => { const r = z.zs[k - 1]; return `<tr><td><i class="sw" style="background:var(--z${k})"></i>${ZNAME[k]}</td><td>${nf(r.ha, 1)} ha</td><td>${nf(r.a, 2)}</td>${two ? `<td>${nf(r.b, 2)}</td>` : ''}</tr>`; }).join('')
-    + `</table></div><p class="small mute">Promedio de ${z.nA} imágenes de ${win} ${lab(z.yrs[0])}${two ? ` y ${z.nB} de ${lab(z.yrs[1])}` : ''}; el campo se divide en tercios.`
-    + (z.same != null ? ` El ${nf(z.same * 100)}% de los puntos quedó en el mismo tercio en las dos temporadas (r = ${nf(z.r, 2)}).` : ' Con una sola temporada no se puede saber si las zonas son estables.')
+    + `</table></div><p class="small mute">${z.labs ? `Promedio de ${z.nA} imágenes en el máximo del cultivo de ${lab(z.yrs[0], 0)}${two ? ` y ${z.nB} en el de ${lab(z.yrs[1], 1)}` : ''}` : `Promedio de ${z.nA} imágenes de ${win} ${lab(z.yrs[0], 0)}${two ? ` y ${z.nB} de ${lab(z.yrs[1], 1)}` : ''}`}; el campo se divide en tercios.`
+    + (z.same != null ? ` El ${nf(z.same * 100)}% de los puntos quedó en el mismo tercio las dos veces (r = ${nf(z.r, 2)}).` : ' Con una sola temporada no se puede saber si las zonas son estables.')
     + ' Los caminos interiores y el borde pueden aparecer como zona baja.</p>';
 }
 
 function readout(ll) {
-  const z = st?.zones, out = $('#z-read');
+  const z = st?.zones, out = $('#z-read'), px = st?.an?.px, cm = px?.cm;
+  if (st?.layer === 'change' && cm) {
+    const c = Math.floor((ll.lng - cm.bb[0]) / (cm.bb[2] - cm.bb[0]) * cm.W), r = Math.floor((cm.bb[3] - ll.lat) / (cm.bb[3] - cm.bb[1]) * cm.H), i = r * cm.W + c;
+    if (c < 0 || r < 0 || c >= cm.W || r >= cm.H || !cm.mask[i]) { out.textContent = 'Fuera del área analizada.'; return; }
+    out.textContent = cm.items.map(it => `${it.lab} ${isNaN(it.g[i]) ? '–' : nf(it.g[i], 2)}`).join(' · ');
+    return;
+  }
   if (!z?.zone) return;
   const c = Math.floor((ll.lng - z.bb[0]) / (z.bb[2] - z.bb[0]) * z.W), r = Math.floor((z.bb[3] - ll.lat) / (z.bb[3] - z.bb[1]) * z.H), i = r * z.W + c;
   if (c < 0 || r < 0 || c >= z.W || r >= z.H || !z.zone[i]) { out.textContent = 'Fuera del área analizada.'; return; }
-  out.textContent = `Zona ${ZNAME[z.zone[i]].toLowerCase()} · NDVI ${nf(z.mA[i], 2)} (${A.seasonLabel(z.yrs[0], st.s0)})` + (z.mB && !isNaN(z.mB[i]) ? ` · ${nf(z.mB[i], 2)} (${A.seasonLabel(z.yrs[1], st.s0)})` : '');
+  const zl = k => z.labs?.[k] ?? A.seasonLabel(z.yrs[k], st.s0);
+  out.textContent = `Zona ${ZNAME[z.zone[i]].toLowerCase()} · NDVI ${nf(z.mA[i], 2)} (${zl(0)})` + (z.mB && !isNaN(z.mB[i]) ? ` · ${nf(z.mB[i], 2)} (${zl(1)})` : '');
 }
 
 /* ---------- controls ---------- */
@@ -264,6 +394,8 @@ function seg(id, attr, fn) {
 }
 seg('#s-idx', 'i', v => { st.idx = v; render(); });
 seg('#z-layer', 'l', v => { st.layer = v; renderZones(); });
-seg('#p-years', 'y', async v => { st.prop.years = +v; await saveProp(st.prop); restart(); });
+seg('#p-years', 'y', async v => { st.prop.years = +v; st.ready = false; await saveProp(st.prop); restart(); });
+seg('#p-type', 't', async v => { st.prop.type = v; await saveProp(st.prop); header(); render(); restart(); });
+$('#d-more').onclick = async () => { if (!st) return; st.prop.years = 11; st.ready = false; await saveProp(st.prop); header(); restart(); };
 new ResizeObserver(() => { if (st) schedule(); }).observe($('#ch-season'));
 $('#p-share').onclick = () => { if (st) openShare(st); };

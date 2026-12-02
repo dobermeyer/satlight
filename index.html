@@ -58,6 +58,10 @@
       <label>Cultivo<input id="f-crop" maxlength="60"></label>
       <label>Variedad<input id="f-variety" maxlength="60"></label>
     </div>
+    <label>Tipo de análisis<select id="f-type">
+      <option value="vina">Viña</option><option value="caduco">Frutal de hoja caduca (cerezo, ciruelo, nogal, manzano)</option>
+      <option value="persistente">Frutal de hoja persistente (cítricos, palto, olivo)</option><option value="anual">Cultivo anual (maíz, trigo, hortalizas)</option>
+    </select></label>
     <label>Contacto<input id="f-contact" maxlength="80"></label>
     <label>Fuente de riego<input id="f-water" maxlength="80"></label>
     <label>Notas<textarea id="f-notes" rows="3" maxlength="600"></textarea></label>
@@ -65,7 +69,7 @@
       <label>Ventana de vigor, desde<select id="f-w0"></select></label>
       <label>hasta<select id="f-w1"></select></label>
     </div>
-    <p class="small mute">La ventana de vigor son los meses en que se comparan las zonas. Diciembre a marzo sirve para viñas en espaldera; para otros cultivos conviene ajustarla.</p>
+    <p class="small mute">La ventana de vigor son los meses en que se comparan las zonas y las temporadas. Diciembre a marzo sirve para viñas en espaldera; para otros cultivos conviene ajustarla. En cultivos anuales no se usa: cada cultivo se mira en su propio máximo.</p>
     <div class="row">
       <button type="button" id="f-delete" class="btn danger" hidden>Eliminar</button>
       <button type="submit" class="btn primary grow">Guardar</button>
@@ -93,8 +97,18 @@
   </div>
 
   <section>
+    <div class="sec-head"><h2>Hallazgos</h2>
+      <div class="seg" id="p-type"><button data-t="vina">Viña</button><button data-t="caduco">Caduco</button><button data-t="persistente">Persistente</button><button data-t="anual">Anual</button></div>
+    </div>
+    <p class="small mute" id="d-note"></p>
+    <div id="d-list"></div>
+    <button id="d-more" class="btn">Analizar toda la historia (desde 2016)</button>
+    <div id="d-extra"></div>
+  </section>
+
+  <section>
     <div class="sec-head"><h2>Vigor</h2>
-      <div class="seg" id="z-layer"><button data-l="zones" aria-pressed="true">Zonas</button><button data-l="detail">Detalle</button><button data-l="none">Foto</button></div>
+      <div class="seg" id="z-layer"><button data-l="zones" aria-pressed="true">Zonas</button><button data-l="detail">Detalle</button><button data-l="change" hidden>Cambio</button><button data-l="none">Foto</button></div>
     </div>
     <div id="zmap"></div>
     <div id="z-read" class="readout">Toca el mapa para ver el valor de un punto.</div>

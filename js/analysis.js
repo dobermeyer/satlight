@@ -53,7 +53,7 @@ const median = a => pct([...a].sort((x, y) => x - y), .5);
 /* ---------- optical series ---------- */
 // recs: {itemId: {d, n, ndvi, ndmi, ndre, sd}}; scenes that were cloudy carry no ndvi.
 export function buildSeries(recs) {
-  const ok = Object.values(recs).filter(r => r.ndvi != null && isFinite(r.ndvi));
+  const ok = Object.values(recs).filter(r => r.ndvi != null && isFinite(r.ndvi) && r.ndvi <= 1);
   if (!ok.length) return [];
   const maxN = Math.max(...ok.map(r => r.n));
   const by = new Map();
@@ -118,7 +118,7 @@ export function gridMask(ring, bb, W, H) {
   return ne >= .6 * n ? { mask: e, n: ne } : { mask: m, n };
 }
 
-function meanGrid(grids, mask) {
+export function meanGrid(grids, mask) {
   const out = new Float32Array(mask.length).fill(NaN);
   for (let i = 0; i < mask.length; i++) {
     if (!mask[i]) continue;

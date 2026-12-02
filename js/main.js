@@ -1,6 +1,7 @@
 // Map screen: location, drawing, saved properties, backup.
 import * as S from './store.js';
 import { areaHa, bboxOf, center, nf, MES } from './analysis.js';
+import { TYPES, typeOf, guessType } from './deep.js';
 import { baseLayer, labelLayer, latlngs } from './map.js';
 import { openProp, closeProp, propChanged } from './view.js';
 
@@ -108,18 +109,24 @@ function openForm(p, ring) {
   const lat = center(bboxOf(p ? p.ring : ring))[1];
   $('#form-title').textContent = p ? 'Editar propiedad' : `Nueva propiedad · ${nf(areaHa(ring), 1)} ha`;
   for (const k of FIELDS) $('#f-' + k).value = p?.[k] || '';
+  editing.lat = lat; editing.auto = !p;               // on a new property the type follows the crop name until it is picked by hand
+  $('#f-type').value = p ? typeOf(p) : 'vina';
   $('#f-w0').value = p?.w0 ?? (lat < 0 ? 11 : 5);
   $('#f-w1').value = p?.w1 ?? (lat < 0 ? 2 : 8);
   $('#f-delete').hidden = !p;
   sheet('#sheet-form', true);
   if (!p) setTimeout(() => $('#f-name').focus(), 50);
 }
+// Default vigour window of a type; six months later north of the equator.
+function typeWindow(t) { const sh = editing.lat < 0 ? 0 : 6, [a, b] = TYPES[t].w; $('#f-w0').value = (a + sh) % 12; $('#f-w1').value = (b + sh) % 12; }
+$('#f-type').onchange = () => { editing.auto = false; typeWindow($('#f-type').value); };
+$('#f-crop').oninput = () => { if (!editing?.auto) return; const t = guessType($('#f-crop').value); if (t !== $('#f-type').value) { $('#f-type').value = t; typeWindow(t); } };
 $('#pform').onsubmit = async e => {
   e.preventDefault();
   const isNew = !editing.p;
   const p = isNew ? { id: S.newId(), ring: [...editing.ring, editing.ring[0]], created: new Date().toISOString(), years: 3 } : editing.p;
   for (const k of FIELDS) p[k] = $('#f-' + k).value.trim();
-  p.w0 = +$('#f-w0').value; p.w1 = +$('#f-w1').value;
+  p.w0 = +$('#f-w0').value; p.w1 = +$('#f-w1').value; p.type = $('#f-type').value;
   await S.saveProp(p); S.askPersist();
   sheet('#sheet-form', false);
   await reload();
