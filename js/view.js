@@ -269,11 +269,32 @@ function analyse(s) {
   const px = ok ? s.px : null;
   if (type === 'anual') { const r = D.annualFindings({ series: s.series, s0: s.s0, cur: s.cur }); return { type, r, px, list: D.sortFindings([...r.findings, ...D.patchFindings(px?.lp)]) }; }
   const r = D.perennialFindings({ series: s.series, s0: s.s0, w0, w1, wx: s.wx, cur: s.cur, type, bare: px?.co?.bare });
-  return { type, r, px, list: D.sortFindings([...r.findings, ...D.changeFindings(px?.ch, s.s0), ...D.cohortFindings(px?.co, s.s0)]) };
+  const cmp = type === 'vina' ? D.compareRows(REF, r.seasons, ok ? cm : null) : [];
+  return { type, r, px, cmp, list: D.sortFindings([...D.compareFindings(REF, cmp, s.s0, s.ha), ...r.findings, ...D.changeFindings(px?.ch, s.s0), ...D.cohortFindings(px?.co, s.s0)]) };
+}
+
+// Colchagua reference: percentiles per summer, loaded once.
+let REF = null;
+fetch('data/colchagua.json').then(r => r.ok ? r.json() : null).then(j => { REF = j; if (st) schedule(); }).catch(() => {});
+
+function renderCmp() {
+  const s = st, rows = s.ready ? (s.an.cmp || []).filter(r => r.pv) : [], sec = $('#cmp-sec');
+  sec.hidden = !rows.length; if (!rows.length) return;
+  const L = rows[rows.length - 1], lab = yr => A.seasonLabel(yr, s.s0);
+  const cls = x => !x ? '' : x.p <= 10 ? ' risk' : x.p <= 25 ? ' warn' : '';
+  const tile = (x, name) => x ? `<div class="ctile${cls(x)}"><span>${name}</span><b>${D.pctLabel(x)}</b><i>percentil</i></div>` : '';
+  const bar = x => x ? `<div class="ctrack${cls(x)}"><u></u><s style="left:${x.out < 0 ? 2 : x.out > 0 ? 98 : x.p}%"></s></div><em>${D.pctLabel(x)}</em>` : '–';
+  $('#cmp-note').textContent = `Verano ${lab(L.yr)}: posición del cuartel entre los viñedos de Colchagua.`;
+  $('#cmp-body').innerHTML = `<div class="ctiles">${tile(L.pv, 'Vigor')}${tile(L.pm, 'Agua en follaje')}${tile(L.pe, 'Uniformidad')}</div>`
+    + '<div class="tscroll"><table class="ctab"><tr><th>Verano</th><th>Vigor</th><th>Agua</th><th>Uniformidad</th></tr>'
+    + [...rows].reverse().map(r => `<tr><td>${lab(r.yr)}${r.weak ? ' ~' : ''}</td><td>${bar(r.pv)}</td><td>${bar(r.pm)}</td><td>${bar(r.pe)}</td></tr>`).join('')
+    + '</table></div><p class="small mute">Percentil 50 es el centro del valle; la franja marca la mitad central de los viñedos. Percentil 10 quiere decir que 9 de cada 10 viñedos midieron más. La comparación es por cuartel: conviene dibujar un cuartel a la vez.'
+    + (rows.some(r => r.weak) ? ' Los veranos con ~ tienen menos imágenes.' : '') + '</p>';
 }
 
 const LVL = { risk: 'Alerta', warn: 'Atención', good: 'Favorable', info: 'Dato' };
 function renderDeep() {
+  renderCmp();
   const s = st, a = s.an, box = $('#d-list'), extra = $('#d-extra'), lab = yr => A.seasonLabel(yr, s.s0);
   $('#d-more').hidden = (s.prop.years || 3) >= 11;
   if (!s.ready) { box.innerHTML = '<p class="empty">Los hallazgos aparecen al terminar la carga de imágenes.</p>'; extra.innerHTML = ''; $('#d-note').textContent = ''; return; }

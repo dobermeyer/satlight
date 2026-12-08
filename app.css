@@ -113,3 +113,17 @@ tr.mute td{color:var(--mute)}
 footer{padding-top:14px}
 @media (min-width:760px){.screen.scroll>*{max-width:760px;margin-inline:auto}.phead{max-width:none!important}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* against the vineyards of Colchagua */
+.ctiles{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:4px 0 14px}
+.ctile{background:var(--soft);border-radius:10px;padding:10px 8px;text-align:center}
+.ctile span{display:block;font-size:12.5px;color:var(--mute);font-weight:600}
+.ctile b{display:block;font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--acc)}
+.ctile i{font-style:normal;font-size:11.5px;color:var(--mute)}
+.ctile.warn b{color:var(--warn)}.ctile.risk b{color:var(--risk)}
+.ctab th,.ctab td{text-align:left;padding:8px 6px 8px 0}
+.ctab em{font-style:normal;display:inline-block;width:28px;text-align:right;font-size:13px}
+.ctrack{display:inline-block;vertical-align:middle;position:relative;width:50px;height:10px;background:var(--soft);border-radius:5px}
+.ctrack u{position:absolute;left:25%;width:50%;top:0;bottom:0;background:var(--bandfill);border-left:1px solid var(--line);border-right:1px solid var(--line)}
+.ctrack s{position:absolute;top:-3px;width:6px;height:16px;margin-left:-3px;border-radius:3px;background:var(--acc)}
+.ctrack.warn s{background:var(--warn)}.ctrack.risk s{background:var(--risk)}

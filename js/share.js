@@ -24,7 +24,8 @@ function summaryText(s, rel) {
   const p = s.prop, z = s.zones, L = [`${p.name} (${nf(s.ha, 1)} ha${p.crop ? ', ' + p.crop : ''})`];
   if (z?.zs) L.push(`Zonas de vigor: alta ${nf(z.zs[2].ha, 1)} ha, media ${nf(z.zs[1].ha, 1)} ha, baja ${nf(z.zs[0].ha, 1)} ha.`);
   if (rel.last) L.push(`Vigor (NDVI) al ${A.fdate(rel.last.t)}: ${nf(rel.last.ndvi, 2)}${rel.txt ? ', ' + rel.txt : ''}.`);
-  const top = s.ready ? (s.an?.list || []).filter(f => f.lvl !== 'info').slice(0, 3) : [];
+  const all = s.ready ? (s.an?.list || []) : [], top = all.filter(f => f.lvl !== 'info').slice(0, 3);
+  const pos = all.find(f => f.cmp === 'pos'); if (pos && !top.includes(pos)) top.unshift(pos);   // the Colchagua position always goes
   if (top.length) L.push('', ...top.map(f => `• ${f.t}. ${f.d}`));
   return L.join('\n');
 }

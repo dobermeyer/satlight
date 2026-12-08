@@ -360,3 +360,67 @@ export function patchFindings(lp) {
 
 const ORDER = { risk: 0, warn: 1, good: 2, info: 3 };
 export const sortFindings = L => L.map((f, i) => [f, i]).sort((a, b) => ORDER[a[0].lvl] - ORDER[b[0].lvl] || a[1] - b[1]).map(x => x[0]);
+
+/* ---------- a vineyard block against the vineyards of Colchagua ---------- */
+// ref: percentiles per summer of block vigour, canopy water and unevenness across the valley (data/colchagua.json).
+// Position of a value on a percentile curve. out = -1 under the 5th, 1 over the 95th.
+function position(P, q, v) {
+  if (v == null || !isFinite(v)) return null;
+  if (v < q[0]) return { p: P[0], out: -1 };
+  if (v > q[q.length - 1]) return { p: P[P.length - 1], out: 1 };
+  let i = 1; while (v > q[i]) i++;
+  return { p: Math.round(P[i - 1] + (P[i] - P[i - 1]) * (q[i] === q[i - 1] ? .5 : (v - q[i - 1]) / (q[i] - q[i - 1]))), out: 0 };
+}
+const flip = x => x && { p: 100 - x.p, out: -x.out };
+// One row per complete summer, oldest first. Vigour and unevenness per pixel from the summer composite when there is one.
+export function compareRows(ref, seasons, cm) {
+  if (!ref) return [];
+  const items = new Map((cm?.items || []).map(i => [i.yr, i]));
+  return seasons.filter(r => r.full && ref.seasons[r.yr]).map(r => {
+    const R = ref.seasons[r.yr], it = items.get(r.yr); let v = r.v, cv = null;
+    if (it) {
+      const a = []; for (let i = 0; i < it.g.length; i++) if (cm.mask[i] && it.g[i] === it.g[i]) a.push(it.g[i]);
+      if (a.length >= 30) { a.sort((x, y) => x - y); const mu = mean(a); v = pct(a, .5); cv = Math.sqrt(mean(a.map(x => (x - mu) ** 2))) / mu; }
+    }
+    return { yr: r.yr, v, m: r.m, cv, weak: R.weak, ref: R, pv: position(ref.p, R.ndvi, v), pm: position(ref.p, R.ndmi, r.m), pe: flip(position(ref.p, R.cv, cv)) };
+  });
+}
+const pt = x => x.out < 0 ? 'bajo el percentil 5' : x.out > 0 ? 'sobre el percentil 95' : 'en el percentil ' + x.p;
+export const pctLabel = x => x.out < 0 ? '<5' : x.out > 0 ? '>95' : String(x.p);
+const sg = v => (v > 0 ? '+' : v < 0 ? '−' : '') + nf(Math.abs(v), 2);
+const VALLE = 'los viñedos de Colchagua';
+
+export function compareFindings(ref, rows, s0, ha) {
+  const F = [], L = rows[rows.length - 1];
+  if (!ref || !L || !L.pv) return F;
+  const lab = yr => seasonLabel(yr, s0), ver = `Verano ${lab(L.yr)}`;
+  // 1. vigour position, latest complete summer
+  { const x = L.pv, low = x.p < 50;
+    const share = x.out ? `Más de 95 de cada 100 viñedos del valle midieron ${x.out < 0 ? 'más' : 'menos'}.` : low ? `${100 - x.p} de cada 100 viñedos del valle midieron más.` : `${x.p} de cada 100 viñedos del valle midieron menos.`;
+    F.push({ cmp: 'pos', lvl: x.p <= 10 ? 'risk' : x.p <= 25 || x.p >= 90 ? 'warn' : 'info', t: `Vigor ${pt(x)} de ${VALLE}`,
+      d: `${ver}: el cuartel midió ${nf(L.v, 2)} de vigor; el promedio de Colchagua fue ${nf(L.ref.mean[0], 2)}. ${share}`,
+      k: x.p <= 25 ? 'confirmar si el vigor bajo es buscado y comparar con el cuartel vecino.' : x.p >= 90 ? 'confirmar si el vigor alto es buscado; mirar sombra sobre los racimos.' : '' }); }
+  // 2. canopy water, when it tells a different story from vigour
+  if (L.pm && Math.abs(L.pm.p - L.pv.p) >= 30) { const d = L.pm.p - L.pv.p;
+    F.push({ cmp: 'agua', lvl: d < 0 ? 'warn' : 'info', t: `Agua en follaje ${pt(L.pm)}, vigor ${pt(L.pv)}`,
+      d: `${ver}: frente a ${VALLE}, el agua en follaje del cuartel quedó ${Math.abs(d)} puntos de percentil ${d < 0 ? 'bajo' : 'sobre'} su vigor.`,
+      k: d < 0 ? 'revisar el riego de verano y el estado hídrico del cuartel.' : '' }); }
+  // 3. the last year-on-year move against the valley's
+  const prev = rows[rows.length - 2];
+  if (prev && prev.yr === L.yr - 1 && ref.change[L.yr] != null && prev.v != null) {
+    const dv = L.v - prev.v, va = ref.change[L.yr], x = dv - va, dn = x <= ref.dev[10], up = x >= ref.dev[90];
+    if (dn || up) F.push({ cmp: 'mov', lvl: dn ? 'warn' : 'good', t: dn ? `Quedó atrás del valle en ${lab(L.yr)}` : `Avanzó más que el valle en ${lab(L.yr)}`,
+      d: `Entre los veranos ${lab(prev.yr)} y ${lab(L.yr)} el vigor del cuartel cambió ${sg(dv)}; el de Colchagua cambió ${sg(va)}. Solo 1 de cada 10 viñedos del valle ${dn ? 'quedó tan atrás' : 'avanzó tanto'} de un verano al siguiente.`,
+      k: dn ? 'revisar qué cambió en el cuartel entre ambos veranos.' : '' });
+  }
+  // 4. drift of the position over the record
+  const ok = rows.filter(r => r.pv && !r.weak), A0 = ok[0];
+  if (ok.length >= 4 && Math.abs(L.pv.p - A0.pv.p) >= 25) { const dn = L.pv.p < A0.pv.p;
+    F.push({ cmp: 'deriva', lvl: dn ? 'warn' : 'good', t: `Pasó del percentil ${pctLabel(A0.pv)} al ${pctLabel(L.pv)} de Colchagua en ${ok.length} veranos`,
+      d: `La posición de vigor del cuartel entre ${VALLE} ${dn ? 'bajó' : 'subió'} del verano ${lab(A0.yr)} al ${lab(L.yr)}.`, k: dn ? 'revisar fallas de plantas y cambios de manejo en el período.' : '' }); }
+  // 5. evenness inside the block
+  if (L.pe && !(ha > 60)) { const x = L.pe, v = `${ver}: el vigor varió ${nf(L.cv * 100)}% dentro del cuartel; el promedio de Colchagua fue ${nf(L.ref.mean[2] * 100)}%.`;
+    if (x.p <= 25) F.push({ cmp: 'parejo', lvl: 'warn', t: x.p <= 10 ? 'Entre los cuarteles más disparejos de Colchagua' : 'Más disparejo que 3 de cada 4 viñedos de Colchagua', d: v, k: 'ubicar los sectores débiles en el mapa de zonas y recorrerlos.' });
+    else if (x.p >= 75) F.push({ cmp: 'parejo', lvl: 'good', t: x.p >= 90 ? 'Entre los cuarteles más parejos de Colchagua' : 'Más parejo que 3 de cada 4 viñedos de Colchagua', d: v, k: '' }); }
+  return F;
+}
